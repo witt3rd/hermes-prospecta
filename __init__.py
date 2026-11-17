@@ -490,10 +490,10 @@ class _ConnectionWatch:
         self._thread = threading.Thread(target=self._run, daemon=True, name="prospecta-connection-watch")
         self._thread.start()
 
-    def stop(self) -> None:
+    def stop(self, wait: bool = True) -> None:
         self._stop.set()
         t = self._thread
-        if t is not None and t is not threading.current_thread():
+        if wait and t is not None and t is not threading.current_thread():
             t.join(timeout=10.0)
 
     def _run(self) -> None:
@@ -1171,6 +1171,13 @@ class ProspectaProvider(MemoryProvider):
         ) or bool(os.environ.get("PROSPECTA_PREFETCH"))
 
     def _start_connection_watch(self) -> None:
+        # initialize() runs once per SESSION on this one provider instance, and used to start a new watcher each time while
+        # only shutdown() stopped the current one: every earlier watcher kept running, each with its own Postgres connection
+        # every 120 s. The gateways reached 2,000-2,500 threads in two weeks (augur, forge, 2026-11-16). Retire the old one
+        # first; do not wait for it (it wakes the moment it is told, and a session must not stall on a slow database).
+        previous, self._conn_watch = self._conn_watch, None
+        if previous is not None:
+            previous.stop(wait=False)
         if not self._connection_watch_enabled():
             return
         try:

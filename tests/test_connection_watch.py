@@ -197,3 +197,45 @@ def test_provider_with_the_watch_off_starts_no_thread(plugin_module, server, tmp
     p._hermes_home, p._database_url, p._config = tmp_path, URL, {"connection_watch": "false"}
     p._start_connection_watch()
     assert p._conn_watch is None
+
+
+def _watch_threads():
+    import threading
+    return [t for t in threading.enumerate() if t.name == "prospecta-connection-watch" and t.is_alive()]
+
+
+def test_starting_the_watch_again_replaces_it_instead_of_leaking_a_thread(plugin_module, server, tmp_path):
+    """initialize() runs once per session on one provider; each run used to add a watcher thread that nothing stopped
+    (augur 2,439 and forge 2,002 threads after two weeks). Many starts must leave exactly one live watcher."""
+    import time
+    p = plugin_module.ProspectaProvider()
+    p._hermes_home, p._database_url, p._config = tmp_path, URL, {}
+    before = len(_watch_threads())
+    try:
+        for _ in range(25):
+            p._start_connection_watch()
+        deadline = time.time() + 5
+        while time.time() < deadline and len(_watch_threads()) - before > 1:
+            time.sleep(0.05)
+        assert len(_watch_threads()) - before == 1, f"{len(_watch_threads()) - before} live watchers after 25 starts"
+        assert p._conn_watch._thread.is_alive()
+    finally:
+        p.shutdown()
+    deadline = time.time() + 5
+    while time.time() < deadline and len(_watch_threads()) > before:
+        time.sleep(0.05)
+    assert len(_watch_threads()) == before, "shutdown left a watcher running"
+
+
+def test_turning_the_watch_off_stops_the_running_one(plugin_module, server, tmp_path):
+    import time
+    p = plugin_module.ProspectaProvider()
+    p._hermes_home, p._database_url, p._config = tmp_path, URL, {}
+    p._start_connection_watch()
+    t = p._conn_watch._thread
+    p._config = {"connection_watch": "false"}
+    p._start_connection_watch()
+    assert p._conn_watch is None
+    t.join(timeout=5)
+    assert not t.is_alive()
+
