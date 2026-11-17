@@ -85,7 +85,7 @@ rm -f "$T/hook.1"
 # 4. a conflicting rebase aborts naming the file; main untouched; no rebase left in the lander's worktree
 sync cf; sed -i 2s/line2/mine/ code.txt; cm cf; git -C "$T/other" pull -q origin main; sed -i 2s/line2/theirs/ "$T/other/code.txt"; cmo mv; git -C "$T/other" push -q origin HEAD:main; m0=$(main)
 run; [ "$rc" = 11 ] && [ "$(jf result)" = conflict ] && grep -q "not generated: code.txt" "$T/out" && [ "$(main)" = "$m0" ] || fail "a code conflict was not stopped (exit $rc): $(cat "$T/out")"
-lw=$common/hermes-prospecta-land-direct/wt
+lw=$common/hermes-prospecta-land-direct/land-wt
 [ -z "$(git -C "$lw" status --porcelain)" ] && [ ! -d "$(git -C "$lw" rev-parse --path-format=absolute --git-path rebase-merge)" ] || fail "the lander worktree is left dirty or in a rebase"
 # 5. a baseline both sides rewrote lands by itself; a worsening one stops (12)
 sync g1; echo 8 > m1; printf 'm1 8\nm2 10\nm3 10\n' > base.txt; cm g1

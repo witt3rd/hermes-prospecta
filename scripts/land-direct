@@ -3,7 +3,7 @@
 #   scripts/land-direct [--dry-run] [<rev>]     lands the commits origin/main..<rev> (default HEAD) of the worktree it is run in, each as itself (linear history)
 #   scripts/land-direct --hold "<reason>" | --release      the hold marker <git common dir>/hermes-prospecta-land-hold: stops every landing (checked at the start, after the lock, right before the push)
 # Under ONE flock (<git common dir>/land.lock): red-check (main's latest push run of ci.yml: its tier1 job failed => only a fix(ci):/fix(tests):/revert commit lands) -> fetch -> rebase the
-# commits onto origin/main in a scratch worktree (<git-dir>/hermes-prospecta-land-direct/wt) -> a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and regenerates it with the
+# commits onto origin/main in a scratch worktree (<git-dir>/hermes-prospecta-land-direct/land-wt) -> a rebase conflict ONLY in scripts/generated-paths.txt takes main's file and regenerates it with the
 # gates' own --write (scripts/regen-baselines.sh: improvements only) -> Tier 1 LOCALLY on that exact combination -> fetch again: main moved during Tier 1 = rebase and check again (3 tries)
 # -> `git push origin <sha>:refs/heads/main`, a plain fast-forward push: there is no force anywhere in this script (a refused push runs the loop again).
 # Land-time checks on every commit, before any lock: a Conventional subject `type(scope): summary`; the production diff (lines of non-test .py files, not generated files) over 150 needs a
@@ -71,7 +71,10 @@ exec 9>"$common/land.lock"
 tw=$(date +%s); echo "land-direct: waiting for the lock (at most ${LAND_LOCK_WAIT_SECONDS:-90}s)"
 flock -w "${LAND_LOCK_WAIT_SECONDS:-90}" 9 || stop 15 busy "another lander held the lock for $(( $(date +%s) - tw ))s; run land-direct again"
 holdcheck; red_check
-wt=$common/hermes-prospecta-land-direct/wt; mkdir -p "$common/hermes-prospecta-land-direct"
+# The directory name must NOT be a valid Python identifier (hence the hyphen): this repo's root and tests/ are packages, so pytest imports the
+# root __init__.py under the checkout's directory name, and the plugin needs hermes' `agent` before conftest can stub it. A scratch dir named
+# `wt` made every Tier 1 run fail with `No module named 'agent'` (2026-11-16), so nothing could land. Gate-defining: do not rename it back.
+wt=$common/hermes-prospecta-land-direct/land-wt; mkdir -p "$common/hermes-prospecta-land-direct"
 if [ ! -e "$wt/.git" ]; then git -C "$top" worktree prune; git -C "$top" worktree add -q --detach "$wt" "$remote/$base"; fi
 g() { git -C "$wt" "$@"; }
 g rebase --abort >/dev/null 2>&1 || true; g reset -q --hard; g clean -fdq
