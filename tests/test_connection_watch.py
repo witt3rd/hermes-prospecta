@@ -239,3 +239,81 @@ def test_turning_the_watch_off_stops_the_running_one(plugin_module, server, tmp_
     t.join(timeout=5)
     assert not t.is_alive()
 
+
+
+def _shutdown_all(ps):
+    for p in ps:
+        p.shutdown()
+
+
+def _wait_threads(n, timeout=5.0):
+    import time
+    deadline = time.time() + timeout
+    while time.time() < deadline and len(_watch_threads()) != n:
+        time.sleep(0.05)
+    return len(_watch_threads())
+
+
+def test_many_provider_instances_that_are_never_shut_down_share_one_watcher(plugin_module, server, tmp_path):
+    """The gateway creates provider instances per agent and drops them without shutdown() (augur 554, forge 551 live watcher threads after three days,
+    with the per-instance fix in place). Any number of such instances on one database and home must be ONE thread."""
+    before = len(_watch_threads())
+    ps = []
+    try:
+        for _ in range(60):
+            p = plugin_module.ProspectaProvider()
+            p._hermes_home, p._database_url, p._config = tmp_path, URL, {}
+            p._start_connection_watch()
+            ps.append(p)
+        assert len(_watch_threads()) - before == 1, f"{len(_watch_threads()) - before} watchers for 60 instances"
+    finally:
+        _shutdown_all(ps)
+    assert _wait_threads(before) == before, "shutting every instance down left a watcher running"
+
+
+def test_one_instance_shutting_down_keeps_the_shared_watcher_for_the_others(plugin_module, server, tmp_path):
+    before = len(_watch_threads())
+    a, b = plugin_module.ProspectaProvider(), plugin_module.ProspectaProvider()
+    for p in (a, b):
+        p._hermes_home, p._database_url, p._config = tmp_path, URL, {}
+        p._start_connection_watch()
+    try:
+        assert len(_watch_threads()) - before == 1
+        a.shutdown()
+        assert len(_watch_threads()) - before == 1, "the first shutdown stopped a watcher the other instance still needs"
+        assert b._conn_watch is not None and b._conn_watch._thread.is_alive()
+    finally:
+        b.shutdown()
+    assert _wait_threads(before) == before
+
+
+def test_a_different_home_gets_its_own_watcher(plugin_module, server, tmp_path):
+    """Each profile reports into its own memory-provider-health.json, so a different home is a different watcher."""
+    before = len(_watch_threads())
+    ps = []
+    try:
+        for name in ("augur", "forge"):
+            h = tmp_path / name
+            h.mkdir()
+            p = plugin_module.ProspectaProvider()
+            p._hermes_home, p._database_url, p._config = h, URL, {}
+            p._start_connection_watch()
+            ps.append(p)
+        assert len(_watch_threads()) - before == 2
+    finally:
+        _shutdown_all(ps)
+    assert _wait_threads(before) == before
+
+
+def test_reinitializing_keeps_the_same_running_watcher(plugin_module, server, tmp_path):
+    """Acquire-before-release: a session re-initializing must not stop and restart the thread."""
+    p = plugin_module.ProspectaProvider()
+    p._hermes_home, p._database_url, p._config = tmp_path, URL, {}
+    p._start_connection_watch()
+    first = p._conn_watch._thread
+    try:
+        for _ in range(5):
+            p._start_connection_watch()
+        assert p._conn_watch._thread is first and first.is_alive()
+    finally:
+        p.shutdown()

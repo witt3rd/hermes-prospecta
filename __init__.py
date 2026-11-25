@@ -496,6 +496,10 @@ class _ConnectionWatch:
         if wait and t is not None and t is not threading.current_thread():
             t.join(timeout=10.0)
 
+    def is_running(self) -> bool:
+        t = self._thread
+        return t is not None and t.is_alive() and not self._stop.is_set()
+
     def _run(self) -> None:
         while not self._stop.is_set():
             self.check()
@@ -563,6 +567,39 @@ class _ConnectionWatch:
             except Exception:
                 logger.exception("prospecta: could not remove %s", self._path)
 
+
+
+# ONE watcher per (database, home) in this process, shared by every provider instance. A provider's lifetime is not ours to rely on: the gateway creates provider
+# instances per agent and drops them without calling shutdown(), and each used to leave its own watcher polling Postgres (augur 554 and forge 551 live threads after
+# three days, 2026-11-24, with the per-instance fix of 2026-11-16 in place). Refcounted: the last release stops it; leaked instances never release, which costs one
+# thread, not one per instance.
+_WATCH_REGISTRY: "dict[tuple, list]" = {}
+_WATCH_REGISTRY_LOCK = threading.Lock()
+
+
+def _acquire_connection_watch(database_url: str, hermes_home: Path, percent: int) -> "tuple[tuple, _ConnectionWatch]":
+    key = (database_url, str(hermes_home))
+    with _WATCH_REGISTRY_LOCK:
+        entry = _WATCH_REGISTRY.get(key)
+        if entry is None or not entry[0].is_running():
+            watch = _ConnectionWatch(database_url, hermes_home, percent)
+            watch.start()
+            entry = [watch, 0]
+            _WATCH_REGISTRY[key] = entry
+        entry[1] += 1
+        return key, entry[0]
+
+
+def _release_connection_watch(key: "tuple", watch: "_ConnectionWatch", wait: bool = True) -> None:
+    with _WATCH_REGISTRY_LOCK:
+        entry = _WATCH_REGISTRY.get(key)
+        if entry is None or entry[0] is not watch:
+            return  # already replaced or released
+        entry[1] -= 1
+        if entry[1] > 0:
+            return
+        del _WATCH_REGISTRY[key]
+    watch.stop(wait=wait)
 
 class _BackgroundWorker:
     """One daemon thread behind a bounded queue that owns one ``Memory``.
@@ -855,6 +892,7 @@ class ProspectaProvider(MemoryProvider):
         self._shadow: Optional[_ShadowReader] = None  # None = shadow reads OFF
         self._dual: Optional[_DualWriter] = None  # None = dual write OFF
         self._conn_watch: Optional[_ConnectionWatch] = None
+        self._conn_watch_key: Optional[tuple] = None
         # recall.prefetch (the written recall contract): settings read per session at initialize;
         # per-session state kept from sync_turn; the injectable Jev transport (the library's writer is Memory's llm)
         self._prefetch_cfg: Optional[Any] = None  # _pc.Settings
@@ -1171,22 +1209,21 @@ class ProspectaProvider(MemoryProvider):
         ) or bool(os.environ.get("PROSPECTA_PREFETCH"))
 
     def _start_connection_watch(self) -> None:
-        # initialize() runs once per SESSION on this one provider instance, and used to start a new watcher each time while
-        # only shutdown() stopped the current one: every earlier watcher kept running, each with its own Postgres connection
-        # every 120 s. The gateways reached 2,000-2,500 threads in two weeks (augur, forge, 2026-11-16). Retire the old one
-        # first; do not wait for it (it wakes the moment it is told, and a session must not stall on a slow database).
-        previous, self._conn_watch = self._conn_watch, None
+        # The watcher is SHARED, one per (database, home) in the process (see _acquire_connection_watch): initialize() runs once per
+        # session and the gateway creates provider instances it never shuts down, so a watcher per instance leaked (2,000-2,500
+        # threads in two weeks, 2026-11-16; 550 in three days with the per-instance fix, 2026-11-24). Acquire the new reference
+        # BEFORE releasing the old one, so re-initializing keeps the same running watcher; never wait on a slow database.
+        previous, previous_key = self._conn_watch, self._conn_watch_key
+        self._conn_watch, self._conn_watch_key = None, None
+        if self._connection_watch_enabled():
+            try:
+                self._conn_watch_key, self._conn_watch = _acquire_connection_watch(
+                    self._database_url, self._hermes_home, self._resolve_connection_watch_percent())
+            except Exception:
+                self._conn_watch, self._conn_watch_key = None, None
+                logger.exception("Prospecta connection watch could not start")
         if previous is not None:
-            previous.stop(wait=False)
-        if not self._connection_watch_enabled():
-            return
-        try:
-            self._conn_watch = _ConnectionWatch(
-                self._database_url, self._hermes_home, self._resolve_connection_watch_percent())
-            self._conn_watch.start()
-        except Exception:
-            self._conn_watch = None
-            logger.exception("Prospecta connection watch could not start")
+            _release_connection_watch(previous_key, previous, wait=False)
 
     def _resolve_dual_write_bank_id(self) -> str:
         """Dual-write bank id; empty means OFF. PROSPECTA_DUAL_WRITE_BANK (even set
@@ -1763,9 +1800,10 @@ class ProspectaProvider(MemoryProvider):
         t = self._sync_thread
         if t is not None and t.is_alive():
             t.join(timeout=5.0)
-        watch, self._conn_watch = self._conn_watch, None
+        watch, key = self._conn_watch, self._conn_watch_key
+        self._conn_watch, self._conn_watch_key = None, None
         if watch is not None:
-            watch.stop()
+            _release_connection_watch(key, watch)
         dual, self._dual = self._dual, None
         if dual is not None:  # drains the queued second writes
             dual.stop()
