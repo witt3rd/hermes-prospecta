@@ -697,7 +697,7 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "prospecta", extras = ["defaults", "embed-sentence-transformers"], git = "https://github.com/witt3rd/prospecta.git?rev=f8c64e71323ab0dc832da3734285bb96572989b9" },
+    { name = "prospecta", extras = ["defaults", "embed-sentence-transformers"], git = "https://github.com/witt3rd/prospecta.git?rev=647ba70ec1b8b1e702da302d8b456f6b92b5abc7" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.1" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'test'", specifier = ">=3.1" },
     { name = "pytest", marker = "extra == 'test'", specifier = ">=7" },
@@ -1745,7 +1745,7 @@ wheels = [
 [[package]]
 name = "prospecta"
 version = "1.0.0"
-source = { git = "https://github.com/witt3rd/prospecta.git?rev=f8c64e71323ab0dc832da3734285bb96572989b9#f8c64e71323ab0dc832da3734285bb96572989b9" }
+source = { git = "https://github.com/witt3rd/prospecta.git?rev=647ba70ec1b8b1e702da302d8b456f6b92b5abc7#647ba70ec1b8b1e702da302d8b456f6b92b5abc7" }
 dependencies = [
     { name = "jinja2" },
     { name = "litellm" },

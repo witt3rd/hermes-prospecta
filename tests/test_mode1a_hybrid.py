@@ -387,7 +387,7 @@ def test_with_no_profile_models_the_library_resolves_environment_then_default(ma
     note(p, NEW_ROOF, "note:roof", "2026-10-12")
     assert p._memory._reranker_model is None and p._memory._decision_model is None      # nothing duplicated here
     p.prefetch(ROOF_Q)
-    assert p.writer.models == ["openrouter/google/gemini-2.5-flash-lite"]               # the library's default
+    assert p.writer.models == ["openrouter/deepseek/deepseek-v4.1-flash-1017"]           # the library's default
     assert p.rerank.requests[0]["model"] == "qwen/qwen3-reranker-8b"
     assert p.jev.decisions()[0]["model"] == stages.JEV_MODEL
     monkeypatch.setenv("PROSPECTA_QUERY_WRITER_MODEL", "openrouter/x/writer-env")
